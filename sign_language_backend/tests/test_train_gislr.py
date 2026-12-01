@@ -3,6 +3,11 @@ from pathlib import Path
 import unittest
 import sys
 import numpy as np
+import json
+import tempfile
+import os
+from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "scripts"))
 import torch
@@ -53,6 +58,47 @@ class TrainingTests(unittest.TestCase):
         dense=torch.ones(64,180)
         masked=g.augment_features(dense).eq(0).all(-1).sum().item()
         self.assertTrue(7<=masked<=9)
+
+    def test_27_training_exports_and_server_compatibility(self):
+        words=json.loads((g.ROOT/'config/vocabulary_27class.json').read_text())
+        self.assertEqual(len(words),27)
+        original=json.loads((g.ROOT/'models/labels_19class.json').read_text())
+        self.assertEqual(words[:19],list(original))
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);metadata={'schema_version':2,'class_to_index':{w:i for i,w in enumerate(words)},'samples':{},'sample_info':{}}
+            for split,participant in [('train','train-person'),('val','val-person')]:
+                for index,word in enumerate(words):
+                    relative=f'data/processed/{split}/{word}/{index}.npy'
+                    path=root/relative;path.parent.mkdir(parents=True,exist_ok=True)
+                    x=np.zeros((64,60,3),dtype=np.float32)
+                    x[:3,11]=[.2,.5,.1];x[:3,12]=[.8,.5,.1];x[:3,18]=[.4,.3,.1]
+                    np.save(path,x.reshape(64,180))
+                    metadata['samples'][relative]=index
+                    metadata['sample_info'][relative]={'split':split,'sign':word,'sequence_id':str(index),'participant_id':participant}
+            (root/'metadata.json').write_text(json.dumps(metadata))
+            datasets,labels,_=g.load_datasets(root,expected_classes=27)
+            self.assertEqual(len(labels),27)
+            with self.assertRaises(ValueError):g.load_datasets(root)
+            with patch.object(sys,'argv',['train_gislr.py','--root',str(root),'--num-classes','27','--device','cpu','--epochs','1','--threads','2']):g.main()
+            self.assertFalse((root/'models/model_gislr_19class.pth').exists())
+            import server_websocket as server
+            runtime=server.Runtime(server.Settings(weights=root/'models/model_gislr_27class.pth',labels=root/'models/labels_27class.json'))
+            self.assertEqual(runtime.model.classifier.out_features,27)
+            self.assertEqual(runtime.labels,words)
+            index,confidence=runtime.predict(np.zeros((1,64,180),dtype=np.float32))
+            self.assertTrue(0<=index<27);self.assertTrue(0<=confidence<=1)
+            history=json.loads((root/'data/training_history.json').read_text())
+            self.assertTrue(history['checkpoint_verified'])
+            self.assertEqual(history['config']['num_classes'],27)
+            with patch.dict(os.environ,{'SIGN_MODEL_WEIGHTS':str(root/'models/model_gislr_27class.pth'),'SIGN_MODEL_LABELS':str(root/'models/labels_27class.json')}):
+                settings=server.Settings.from_env()
+                self.assertEqual(settings.weights,root/'models/model_gislr_27class.pth')
+                from fastapi.testclient import TestClient
+                app=server.create_app(settings,runtime_factory=lambda _:runtime,
+                                      detector_factory=lambda:SimpleNamespace(close=lambda:None))
+                with TestClient(app) as client:self.assertEqual(client.get('/health').json()['classes'],27)
+            with patch.dict(os.environ,{'SIGN_MODEL_WEIGHTS':'some.pth','SIGN_MODEL_LABELS':''}):
+                with self.assertRaisesRegex(ValueError,'both SIGN_MODEL'):server.Settings.from_env()
 
     def test_padding_and_backward(self):
         torch.set_num_threads(2)

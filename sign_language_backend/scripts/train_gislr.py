@@ -1,4 +1,4 @@
-"""Train a 19-class GISLR BiLSTM using the existing participant-isolated split."""
+"""Train a GISLR BiLSTM with 19 or 27 output classes using the existing participant-isolated split."""
 import argparse
 from collections import Counter
 from datetime import datetime, timezone
@@ -52,15 +52,15 @@ class GISLRDataset(Dataset):
         return (augment_features(x) if self.augment else x.clone()), label, length
 
 
-def load_datasets(root):
+def load_datasets(root, expected_classes=19):
     metadata = json.loads((root / 'metadata.json').read_text())
     if metadata.get('schema_version') != 2:
         raise ValueError('Expected extraction metadata schema v2')
     source_labels = metadata['class_to_index']
     present = set(metadata['samples'].values())
     words = [word for word, index in sorted(source_labels.items(), key=lambda pair: pair[1]) if index in present]
-    if len(words) != 19 or len(set(source_labels.values())) != len(source_labels):
-        raise ValueError('Expected exactly 19 present classes and unique source indices')
+    if len(words) != expected_classes or len(set(source_labels.values())) != len(source_labels):
+        raise ValueError(f'Expected exactly {expected_classes} present classes and unique source indices')
     labels = {word: index for index, word in enumerate(words)}
     remap = {source_labels[word]: index for word, index in labels.items()}
     records = {'train': [], 'val': []}
@@ -86,7 +86,7 @@ def load_datasets(root):
     if participants['train'] & participants['val']:
         raise ValueError('Participant leakage between train and validation')
     for split, items in records.items():
-        if set(label for _, label in items) != set(range(19)):
+        if set(label for _, label in items) != set(range(expected_classes)):
             raise ValueError(f'Missing class coverage in {split}')
         disk_paths = {p.resolve() for p in (root / 'data/processed' / split).rglob('*.npy')}
         if disk_paths != {path for path, _ in items}:
@@ -96,11 +96,13 @@ def load_datasets(root):
 
 
 class GISLRBiLSTM(nn.Module):
-    def __init__(self):
+    def __init__(self, num_classes=19):
         super().__init__()
+        if num_classes not in (19, 27):
+            raise ValueError('Supported class counts are 19 and 27')
         self.lstm = nn.LSTM(180, 128, num_layers=2, dropout=.4,
                             bidirectional=True, batch_first=True)
-        self.classifier = nn.Linear(256, 19)
+        self.classifier = nn.Linear(256, num_classes)
 
     def forward(self, x, lengths=None):
         if lengths is None:
@@ -135,6 +137,7 @@ def run_epoch(model, loader, criterion, device, optimizer=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=ROOT)
+    parser.add_argument('--num-classes', type=int, choices=[19,27], default=19)
     parser.add_argument('--epochs', type=int, default=70)
     parser.add_argument('--device', choices=['auto', 'cpu', 'cuda', 'mps'], default='auto')
     parser.add_argument('--seed', type=int, default=42)
@@ -152,26 +155,29 @@ def main():
         torch.backends.cudnn.deterministic = True
         torch.backends.cudnn.benchmark = False
     device = torch.device(('cuda' if torch.cuda.is_available() else 'cpu') if args.device == 'auto' else args.device)
-    datasets, labels, participants = load_datasets(root)
+    datasets, labels, participants = load_datasets(root, args.num_classes)
+    num_classes = len(labels)
     generator = torch.Generator().manual_seed(args.seed)
     loaders = {split: DataLoader(dataset, batch_size=32, shuffle=split == 'train',
                                 generator=generator if split == 'train' else None)
                for split, dataset in datasets.items()}
-    model = GISLRBiLSTM().to(device)
+    model = GISLRBiLSTM(num_classes=num_classes).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=1e-3)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, mode='max', factor=.5, patience=5)
     criterion = nn.CrossEntropyLoss(label_smoothing=.1)
     model_dir = root / 'models'
     model_dir.mkdir(parents=True, exist_ok=True)
+    weights = model_dir / f'model_gislr_{num_classes}class.pth'
+    label_path = model_dir / f'labels_{num_classes}class.json'
+    config_path = weights.with_suffix('.config.json')
     backup = root / 'data/training_runs' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     backup.mkdir(parents=True)
-    for source in (model_dir / 'model_gislr_19class.pth', model_dir / 'labels_19class.json',
-                   model_dir / 'model_gislr_19class.config.json', root / 'data/training_history.json'):
+    for source in (weights, label_path, config_path, root / 'data/training_history.json'):
         if source.exists():
             shutil.copy2(source, backup / source.name)
-    save_json(model_dir / 'labels_19class.json', labels)
+    save_json(label_path, labels)
     history = {key: [] for key in ('epoch', 'train_loss', 'train_accuracy', 'val_loss', 'val_accuracy', 'learning_rate')}
-    history.update(config={'input_shape': [64,180], 'hidden_size':128, 'num_layers':2,
+    history.update(config={'num_classes':num_classes, 'input_shape': [64,180], 'hidden_size':128, 'num_layers':2,
                            'bidirectional':True, 'dropout':.4, 'batch_size':32,
                            'optimizer':'AdamW', 'lr':.001, 'weight_decay':.001, 'label_smoothing':.1,
                            'preprocessing':NORMALIZATION,
@@ -193,10 +199,10 @@ def main():
         scheduler.step(val_acc)
         if val_acc > best_accuracy or (val_acc == best_accuracy and val_loss < best_loss):
             best_accuracy, best_loss, best_epoch = val_acc, val_loss, epoch
-            temporary = model_dir / 'model_gislr_19class.pth.tmp'
+            temporary = weights.with_suffix('.pth.tmp')
             torch.save({key:value.detach().cpu() for key,value in model.state_dict().items()}, temporary)
-            temporary.replace(model_dir / 'model_gislr_19class.pth')
-            save_json(model_dir / 'model_gislr_19class.config.json',
+            temporary.replace(weights)
+            save_json(config_path,
                       {'preprocessing': NORMALIZATION, 'dropout': .4, 'class_to_index': labels,
                        'best_epoch': best_epoch})
         for key, value in zip(('epoch','train_loss','train_accuracy','val_loss','val_accuracy','learning_rate'),
@@ -208,21 +214,21 @@ def main():
         save_json(root / 'data/training_history.json', history)
         print(f'Epoch {epoch:02d}/{args.epochs} | Train Loss {train_loss:.4f} | Train Acc {train_acc:.2%} | Val Loss {val_loss:.4f} | Val Acc {val_acc:.2%} | LR {lr:g}', flush=True)
     # Reload the exported best state and verify it reproduces recorded metrics.
-    model.load_state_dict(torch.load(model_dir / 'model_gislr_19class.pth', map_location=device, weights_only=True))
+    model.load_state_dict(torch.load(weights, map_location=device, weights_only=True))
     check_loss, check_acc = run_epoch(model, loaders['val'], criterion, device)
     if abs(check_acc-best_accuracy) > 1e-8 or abs(check_loss-best_loss) > 1e-5:
         raise RuntimeError('Exported best checkpoint metrics do not match history')
     history['checkpoint_verified'] = True
     save_json(root / 'data/training_history.json', history)
-    summary = (f'\n## GISLR 19-class training — {datetime.now(timezone.utc).isoformat()}\n'
+    summary = (f'\n## GISLR {num_classes}-class training — {datetime.now(timezone.utc).isoformat()}\n'
                f'- Completed {args.epochs} epochs on {device}; {len(datasets["train"])} train / {len(datasets["val"])} val samples; batch size 32.\n'
-               '- Remapped the 19 present metadata classes to contiguous output indices 0–18.\n'
+               f'- Remapped {num_classes} present metadata classes to contiguous indices 0–{num_classes-1}.\n'
                '- Participant-isolated extraction split retained; packed sequences exclude trailing zero padding.\n'
-               '- BiLSTM: input 180, hidden 128, 2 bidirectional layers, dropout .4, linear 256 -> 19.\n'
+               f'- BiLSTM: input 180, hidden 128, 2 bidirectional layers, dropout .4, linear 256 -> {num_classes}.\n'
                '- CrossEntropyLoss label smoothing .1; AdamW lr .001 / weight decay .001; ReduceLROnPlateau max/factor .5/patience 5.\n'
                f'- Best epoch {best_epoch}: val accuracy {best_accuracy:.4%}, val loss {best_loss:.6f}.\n'
                f'- Final: train accuracy {train_acc:.4%}, loss {train_loss:.6f}; val accuracy {val_acc:.4%}, loss {val_loss:.6f}.\n'
-               '- Best state_dict: models/model_gislr_19class.pth; sign-to-index mapping: models/labels_19class.json.\n'
+               f'- Best state_dict: {weights.relative_to(root)}; sign-to-index mapping: {label_path.relative_to(root)}.\n'
                '- History arrays/config: data/training_history.json. Best checkpoint reload/validation verified.\n'
                '- Shared shoulder XYZ normalization; training-only noise/scaling/translation/frame masking.\n'
                '- Server uses matching normalization via checkpoint config; restart after training. Live accuracy untested.\n')

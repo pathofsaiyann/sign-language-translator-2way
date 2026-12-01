@@ -218,7 +218,7 @@ class ServerTests(unittest.TestCase):
         answer=S(choices=[S(message=S(content='Groq sentence.'))])
         gemini=MagicMock();gemini.__enter__.return_value=gemini
         gemini.models.generate_content.return_value=S(text='Gemini sentence.')
-        models=['llama3-8b-8192','llama-3.1-8b-instant']
+        models=['openai/gpt-oss-20b','openai/gpt-oss-120b']
         self.assertEqual(server.GROQ_MODELS,models)
         with patch.dict(os.environ,{'GROQ_API_KEY':'groq-test','GEMINI_API_KEY':'gemini-test'}),patch('groq.AsyncGroq',return_value=groq) as provider,patch('google.genai.Client',return_value=gemini) as secondary,patch('builtins.print') as output:
             for failed in range(2):
@@ -236,8 +236,8 @@ class ServerTests(unittest.TestCase):
             groq.chat.completions.create=AsyncMock(side_effect=[RuntimeError('groq-test invalid'),TimeoutError('deadline')])
             self.assertEqual(asyncio.run(server.build_sentence(['hello'])),'Gemini sentence.')
             self.assertEqual(groq.chat.completions.create.await_count,2)
-            output.assert_any_call('[LLM SUCCESS] Model: gemini-1.5-flash | Output: Gemini sentence.',flush=True)
-            for text in (None,'','  ', '""'):
+            output.assert_any_call('[LLM SUCCESS] Model: gemini-3.5-flash-lite | Output: Gemini sentence.',flush=True)
+            for text in (None,'','  ', '""', 'Water, please!'):
                 groq.chat.completions.create=AsyncMock(return_value=S(choices=[S(message=S(content=text))]))
                 gemini.models.generate_content.side_effect=RuntimeError('gemini-test rejected')
                 self.assertEqual(asyncio.run(server.build_sentence(['water','please'])),'water please')
@@ -328,11 +328,11 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(asyncio.run(server.build_sentence(['hello','water'])),'hello water')
         client=MagicMock()
         client.__enter__.return_value=client
-        client.models.generate_content.return_value=S(text=' "Hello, water please." ')
+        client.models.generate_content.return_value=S(text=' "Hello, please give me water." ')
         with patch.dict(os.environ,{'GROQ_API_KEY':'','GEMINI_API_KEY':'test-only','GEMINI_MODEL':'gemini-2.5-flash'}),patch('google.genai.Client',return_value=client) as gemini:
-            self.assertEqual(asyncio.run(server.build_sentence(['hello','water','please'])),'Hello, water please.')
+            self.assertEqual(asyncio.run(server.build_sentence(['hello','water','please'])),'Hello, please give me water.')
             kwargs=client.models.generate_content.call_args.kwargs
-            self.assertEqual(kwargs['model'],'gemini-1.5-flash')
+            self.assertEqual(kwargs['model'],'gemini-3.5-flash-lite')
             self.assertEqual(kwargs['config'].system_instruction,server.GLOSS_PROMPT)
             self.assertEqual(json.loads(kwargs['contents']),['hello','water','please'])
             options=gemini.call_args.kwargs
@@ -348,7 +348,7 @@ class ServerTests(unittest.TestCase):
                 self.assertEqual(asyncio.run(server.build_sentence(['hello','water'])),'hello water')
                 output.assert_any_call("[LLM] Translating glosses: ['hello', 'water']",flush=True)
                 diagnostic=' '.join(str(call.args[0]) for call in output.call_args_list)
-                self.assertIn('[GEMINI gemini-1.5-flash ERROR]',diagnostic)
+                self.assertIn('[GEMINI gemini-3.5-flash-lite ERROR]',diagnostic)
                 self.assertIn('quota exhausted',diagnostic)
                 self.assertIn('[REDACTED]',diagnostic)
                 self.assertNotIn('test-only',diagnostic)
@@ -357,9 +357,9 @@ class ServerTests(unittest.TestCase):
             with patch.dict(os.environ,{'GEMINI_MODEL':'gemini-3.8-flash'}),patch('builtins.print') as output:
                 self.assertEqual(asyncio.run(server.build_sentence(['man','water','please'])),'Please give the man some water.')
                 options=client.models.generate_content.call_args.kwargs
-                self.assertEqual(options['model'],'gemini-1.5-flash')
-                self.assertIsNone(options['config'].thinking_config)
-                output.assert_any_call('[LLM SUCCESS] Model: gemini-1.5-flash | Output: Please give the man some water.',flush=True)
+                self.assertEqual(options['model'],'gemini-3.5-flash-lite')
+                self.assertEqual(options['config'].thinking_config.thinking_level, 'MINIMAL')
+                output.assert_any_call('[LLM SUCCESS] Model: gemini-3.5-flash-lite | Output: Please give the man some water.',flush=True)
 
     def test_deadline_returns_promptly_without_blocking_event_loop(self):
         import time
@@ -454,6 +454,29 @@ class ServerTests(unittest.TestCase):
                     self.assertEqual(steve.receive_json()['text'],'Edited sentence.')
                     self.assertEqual(sam.receive_json()['glosses'],[])
         self.assertEqual(app.state.clients,0)
+
+    def test_two_way_raw_fallback_stays_private_and_can_be_retried(self):
+        app = server.create_app(runtime_factory=FakeRuntime, detector_factory=MovingDetector)
+        with patch.object(server, 'build_sentence', new_callable=AsyncMock,
+                          side_effect=['sign2', 'A translated sentence.']) as build:
+            with TestClient(app) as client, client.websocket_connect('/ws/two-way') as sam:
+                sam.receive_json()
+                for _ in range(72):
+                    sam.send_json(frame())
+                    sam.receive_json()
+                sam.send_json({'type': 'submit'})
+                self.assertEqual(sam.receive_json()['type'], 'processing')
+                fallback = sam.receive_json()
+                self.assertTrue(fallback['raw_glosses'])
+                self.assertFalse(fallback['auto_send'])
+                sam.send_json({'type': 'ping'})
+                self.assertEqual(sam.receive_json(), {'type': 'pong'})
+                sam.send_json({'type': 'stage'})
+                self.assertEqual(sam.receive_json()['type'], 'processing')
+                draft = sam.receive_json()
+                self.assertEqual(draft['sentence'], 'A translated sentence.')
+                self.assertFalse(draft['raw_glosses'])
+                self.assertEqual(build.await_count, 2)
 
     def test_two_way_hands_up_stages_and_sends_once(self):
         class SignThenRaise(MovingDetector):

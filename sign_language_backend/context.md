@@ -12,6 +12,7 @@
   These existing assets were not regenerated or retrained during cleanup.
 
 ## Data and model
+- Current scope is the deployed 19 signs. The optional expansion experiment is on hold.
 - GISLR tensors: 7,327 raw finite float32 (64,180), train 5,967 / val 1,360;
   17 / 4 participant-isolated signers, zero overlap. Pose 0–17 (54 XYZ), left
   hand 0–20 (63 XYZ), right hand 0–20 (63 XYZ); missing joints zero-filled.
@@ -51,13 +52,14 @@
 - Root .env resolves to ENV_ROOT=backend ROOT.parent, explicitly loaded with
   override=True at server startup and each translation; reference CLI also uses
   root .env. Template is root .env.example; real keys were not changed or exposed.
-- Translation: AsyncGroq llama3-8b-8192 → llama-3.1-8b-instant, then Gemini
-  gemini-1.5-flash via asyncio.to_thread; only after failure of every available
+- Translation: AsyncGroq openai/gpt-oss-20b → openai/gpt-oss-120b, then Gemini
+  gemini-3.5-flash-lite via asyncio.to_thread; only after failure of every available
   attempt returns raw joined glosses. Groq 3s SDK / 4s async per model, Gemini
   12s HTTP / 12s async, retries=0; combined 20s budgets within 30s client limits.
 - Request/model errors and missing credentials do not break the socket. Default
   logs omit transcript/provider body content; LLM_DEBUG=1 enables redacted details.
-  Requested legacy provider IDs have not been verified available live.
+  Request and success logs include the provider model. Live synthetic translations
+  succeeded independently on both Groq models and Gemini.
 - HTTP CORS allow_origins=['*'], allow_credentials=False by default; override with
   SIGN_HTTP_ORIGINS. WebSockets independently check SIGN_ALLOWED_ORIGINS, default
   localhost:8000/3000/5173 and 127.0.0.1:8000. Native clients may omit Origin.
@@ -67,8 +69,9 @@
   clients, 30s idle timeout; frontend-only static serving, CSP/nosniff/no-referrer.
 - Root .env mode 0600. No hardcoded credentials found in scanned project text.
   Ignores cover .env/*.env, Python caches, both virtualenvs, .DS_Store and heavy
-  processed/raw/run caches. No Git repository exists here; ignore rules were
-  verified with 11 cases in a disposable repository, not via existing history.
+  processed/raw/run caches. Ignore rules were originally verified with 11 cases
+  in a disposable repository. Git is now initialized; the 2026-11-20 handoff review
+  scanned 48 historical text blobs without finding configured/provider credentials.
 
 ## 2026-11-09 cleanup and audit completion
 - Removed obsolete pilot/placeholder/validator/archive scripts, three obsolete
@@ -92,3 +95,73 @@
 - Evidence: data/reports/cleanup_audit.json, runtime_versions.json,
   dependency_audit_before.json and dependency_audit.json. Restart normal server
   to load typed events, environment, provider and security changes.
+
+## 2026-11-16 — Local backend and frontend launched
+- Started the real FastAPI server with .venv-webcam/bin/python on localhost:8000;
+  checkpoint loading and native MediaPipe Holistic startup completed successfully.
+- Opened the unified frontend in the browser; UI reports Connected on /ws/two-way.
+  Server process left running for user interaction. Camera/microphone remain opt-in.
+- No source/model/data changes or live provider API requests were made.
+
+## 2026-11-20 — Academic repository handoff review
+- Re-ran 41 runtime/training/client Python tests, 6 extraction tests and 3 frontend
+  Node tests: all 50 passed. No source-code or model changes were required.
+- Checked tracked paths: private .env, virtualenv and Python cache paths were not
+  tracked. Scanned 48 historical Git text blobs for configured/provider credential
+  literals: none found. No commits, history rewriting or remote pushes performed.
+- README now attributes the Kaggle ASL landmark dataset explicitly and distinguishes
+  isolated recognition from Indian Sign Language. Added GPU handoff instructions:
+  processed tensors must be transferred separately because they are gitignored;
+  CUDA must be available before --device cuda training. GPU run remains unverified.
+- Existing protobuf/MediaPipe advisory conflict and live provider/signing limitations
+  remain. Documentation presents recorded metrics rather than claiming new GPU
+  results or production readiness. Existing development history was preserved.
+
+## 2026-11-20 — Detailed project study guide
+- Created deliverables/AIML_SIGN_Project_Guide_Hinglish.docx at workspace root:
+  18-page Hinglish overview covering scope/ASL attribution, per-class dataset
+  counts, participant split, extraction, normalization/augmentation, BiLSTM,
+  training/results, live inference, gestures, LLM fallback, voice/UI/protocol,
+  file responsibilities, GPU handoff, limitations and 12 viva answers.
+- Checked counts against metadata and metrics/config against saved training history;
+  separates recorded CPU results from planned GPU training and live limitations.
+- Used bundled document runtime; rendered the final DOCX and visually inspected
+  all 18 pages. QA PDF/PNGs are temporary and not part of the user deliverable.
+  No application/model/data changes or training were performed.
+
+## 2026-11-23 — Approved 27-class vocabulary expansion prepared
+- User proposed 30 labels; checked cached official source mapping/train.csv.
+  we, come and stop are absent. User explicitly approved the 27 available classes.
+- Added config/vocabulary_27class.json: deployed 19-class model label order retained,
+  then child, give, have, sick, hungry, thirsty, now, why at indices 19–26.
+- Source candidates total 10,216: 8,315 train / 1,901 val using existing 17/4 signer
+  partition. 2,889 newly required parquet files are not cached; no real expanded
+  extraction, provider download, GPU run or 27-class accuracy is claimed.
+- Extractor supports --classes-file, --split-from and --dry-run. Explicit missing/
+  duplicate labels fail; reference split must cover target participants without
+  overlap. Metadata-only preflight passed without changing existing data.
+- Trainer accepts --num-classes 19 or 27, validates coverage and exports count-named
+  weights/labels/config. Default remains 19; expansion uses experiments/gislr_27class
+  to isolate data, metadata, model and history. Model stays 180→BiLSTM128x2→256;
+  output head becomes 27. Training is fresh, not resumed from 19-class weights.
+- Server validates 19/27 label mappings and instantiates matching classifier.
+  Optional paired SIGN_MODEL_WEIGHTS/SIGN_MODEL_LABELS select expanded artifacts;
+  relative paths resolve against backend root. /health reports actual class count.
+  Default active checkpoint remains the original 19-class model until explicitly
+  selecting a verified new checkpoint and restarting.
+- Passed 42 runtime/training/client + 7 extraction + 3 browser tests (52 total),
+  including synthetic 27-class extraction/reruns, one-epoch temporary export and
+  reload, paired env paths and health=27. Synthetic scores are not real results.
+  Protected original weights/labels/config/metadata/history hashes are unchanged.
+- Coverage report: data/reports/vocabulary_expansion_coverage.json. Commands and
+  status: docs/VOCABULARY_EXPANSION.md; README and .env.example updated. Existing
+  study-guide DOCX remains a dated explanation of the 19-class baseline.
+
+## Gloss translation and draft validation
+- Multi-gloss provider replies that echo the original words with only casing
+  or punctuation changes advance to the next provider.
+- The browser enables Sam's send button once the draft matches the current
+  gloss sequence. If every provider fails, the raw draft stays private and
+  the browser asks the user to retry translation or edit the draft.
+- A live Groq call translated hello / water / please to
+  "Hello, please give me water."

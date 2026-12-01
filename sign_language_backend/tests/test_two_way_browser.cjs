@@ -85,3 +85,25 @@ test('disconnect preserves unsent drafts without replay; cleanup closes connecti
   assert.equal(s.sockets[1].sent.length,0);
   s.handlers.pagehide();assert.equal(s.sockets[1].readyState,3);
 });
+
+test('Sam waits for the latest translation and cannot send an unedited raw fallback',()=>{
+  const s=setup();
+  s.receive({type:'draft',sentence:'Hello.',glosses:['hello']});
+  assert.equal(s.el('send-sam').disabled,false);
+  const glosses=['hello','water','please'];
+  s.receive({type:'frame_result',status:'prediction',glosses});
+  assert.equal(s.el('send-sam').disabled,true);
+  s.el('send-sam').onclick();
+  assert.equal(s.ws.sent.length,0);
+  s.el('preview').onclick();
+  assert.equal(s.ws.sent.at(-1).type,'stage');
+  s.receive({type:'processing',glosses});
+  s.receive({type:'draft',sentence:'hello water please',glosses,raw_glosses:true});
+  s.receive({type:'frame_result',status:'idle',glosses});
+  assert.equal(s.el('send-sam').disabled,true);
+  assert.match(s.el('sign-status').textContent,/Translation unavailable/);
+  s.el('preview').onclick();
+  s.receive({type:'draft',sentence:'Hello, please give me water.',glosses,raw_glosses:false});
+  s.el('send-sam').onclick();
+  assert.equal(s.ws.sent.at(-1).text,'Hello, please give me water.');
+});

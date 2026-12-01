@@ -155,8 +155,8 @@ or authorization mechanisms. Drafts/FIFO remain private to each connection.
 | Client payload | Server result |
 | --- | --- |
 | `{"type":"frame","frame":"..."}` | `frame_result` with status/prediction/glosses; wait for it before next frame |
-| `{"type":"stage"}` | `processing`, then private `draft` (`sentence`, `glosses`, `auto_send:false`) |
-| `{"type":"submit"}` | `processing`, then `draft` with `auto_send:true`, confirmed `message`, then `sent` |
+| `{"type":"stage"}` | `processing`, then private `draft` (`sentence`, `glosses`, `auto_send:false`, `raw_glosses`) |
+| `{"type":"submit"}` | `processing`, then `draft`. A translated draft has `auto_send:true` and is followed by `message` and `sent`. A raw fallback stays private with `raw_glosses:true`. |
 | `{"type":"send","sender":"sam","text":"Edited draft","request_id":"UUID"}` | Room broadcast `message`, then `sent` to the sender; clears its glosses |
 | `{"type":"send","sender":"steve","text":"Confirmed speech","request_id":"UUID"}` | Room broadcast `message`; echoed request ID acknowledges the send |
 | `{"type":"ping"}` | `pong` |

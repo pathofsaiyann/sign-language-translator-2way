@@ -14,9 +14,9 @@ Setup, architecture and gesture controls are in [README.md](../../README.md).
   adjacent duplicate suppression, 15-frame raised-wrists submit with hands-down rearm.
 - Canonical typed inference events: gloss_update, status, sentence_complete, error.
   /ws/two-way preserves its typed room/staging extension for the three-column UI.
-- Translation: AsyncGroq llama3-8b-8192 then llama-3.1-8b-instant; Gemini
-  gemini-1.5-flash via asyncio.to_thread last; raw glosses if all fail. Requested
-  model availability is provider-dependent and has not been verified live.
+- Translation: AsyncGroq openai/gpt-oss-20b then openai/gpt-oss-120b; Gemini
+  gemini-3.5-flash-lite via asyncio.to_thread last. Raw glosses are used if all
+  attempts fail. Server logs show each request and successful provider model.
 - Groq 3s SDK/4s async per attempt; Gemini 12s HTTP/12s async; no SDK retries.
   Combined await budgets 20s, within the client 30s response deadline.
 - Default logs omit glosses/sentences and provider response bodies. LLM_DEBUG=1

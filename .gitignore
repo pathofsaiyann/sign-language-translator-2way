@@ -21,3 +21,4 @@ __pycache__/
 **/data/raw_shards/
 **/data/training_runs/
 **/data/extraction_runs/
+/sign_language_backend/experiments/

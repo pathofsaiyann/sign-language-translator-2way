@@ -1,8 +1,17 @@
-# AIML-SIGN
+# SignBridge (AIML-SIGN)
 
 A two-way sign and speech conversation prototype. Sam signs into a webcam; Steve
 speaks or types. Both review drafts before sending messages to the shared chat.
 A deliberate hands-up gesture can confirm Sam's signs automatically.
+
+## Project team
+
+| Team member | Roll number |
+| --- | --- |
+| Abhinav Bansal | 0064 |
+| Lakshay Arora | 0066 |
+| Aarush Panwar | 0057 |
+| Arjun Kumar | 0042 |
 
 ## Architecture
 
@@ -30,6 +39,46 @@ validation, with 17 / 4 disjoint participants. Best recorded validation accuracy
 is **71.10%**, at epoch 45 of the expanded 50-epoch run. This is an isolated-sign
 research model; live-camera accuracy and continuous-language translation have
 not been established. Only the 19 labels in the deployed mapping are recognized.
+
+## Dataset source
+
+The source is [Google – Isolated Sign Language Recognition (Kaggle)](https://www.kaggle.com/competitions/asl-signs/data).
+This is **American Sign Language (ASL)**; ISLR means *isolated sign language
+recognition*. The project uses the landmark parquet files, not raw videos, and
+selects the 19 available signs from its requested vocabulary. Source labels and
+participant provenance are retained in metadata.json.
+
+## College GPU handoff
+
+Cloning this repository does **not** copy the processed dataset: it is gitignored.
+Transfer `sign_language_backend/data/processed/` separately (about 343 MiB),
+preserving train/val/class directories. Keep the tracked metadata.json beside it.
+The training loader checks that every indexed sample exists and that participants
+remain isolated across train and validation. Raw parquet caches are only needed
+for re-extraction.
+
+On a machine with a CUDA-capable NVIDIA GPU and a compatible PyTorch installation:
+
+```sh
+python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
+python sign_language_backend/scripts/train_gislr.py --device cuda --epochs 50
+```
+
+GPU execution has not been tested on this Mac. Check that the CUDA availability
+command prints True before training. Training backs up existing exports and writes
+its best checkpoint, label mapping, config and epoch history. Report new GPU-run
+metrics separately from the existing 71.10% validation result.
+
+## Optional vocabulary expansion
+
+The submitted app uses 19 signs. A separate 27-class experiment is on hold and is configured
+in `sign_language_backend/config/vocabulary_27class.json`; the eight additions
+are child, give, have, sick, hungry, thirsty, now and why. The requested we, come
+and stop labels are absent from the source. The expanded source has 10,216
+candidate sequences, including 2,889 new parquet files that still need downloading.
+See [expansion instructions](sign_language_backend/docs/VOCABULARY_EXPANSION.md)
+for isolated extraction, training and model selection. No 27-class accuracy or
+real trained checkpoint is available yet.
 
 ## Quickstart
 

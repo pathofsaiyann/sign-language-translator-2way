@@ -176,6 +176,14 @@ def update_tracking(root, report):
 def run(args):
     import pandas as pd
 
+    words = list(WORDS)
+    if getattr(args, 'classes_file', None):
+        words = json.loads(Path(args.classes_file).read_text())
+        if (not isinstance(words, list) or not words or
+                any(not isinstance(w, str) or not w or w != w.strip() for w in words) or
+                len(set(words)) != len(words)):
+            raise ValueError('--classes-file must contain a nonempty JSON list of unique exact labels')
+
     source = args.dataset_dir.resolve()
     source.mkdir(parents=True, exist_ok=True)
     if not 0 < args.val_fraction < 1:
@@ -217,7 +225,7 @@ def run(args):
     required = {'sign', 'path', 'sequence_id', 'participant_id'}
     if not required.issubset(train.columns):
         raise ValueError(f'train.csv requires {sorted(required)} columns')
-    train = train[train['sign'].isin(WORDS)].copy()
+    train = train[train['sign'].isin(words)].copy()
     if train.empty:
         raise ValueError('No target signs found in train.csv')
     if train[list(required)].isna().any().any() or train['participant_id'].str.strip().eq('').any():
@@ -227,16 +235,30 @@ def run(args):
     inconsistent = sorted(set(train['sign']) - set(source_labels))
     if inconsistent:
         raise ValueError(f'train.csv labels absent from source mapping: {inconsistent}')
-    missing = [word for word in WORDS if word not in source_labels or word not in set(train['sign'])]
+    missing = [word for word in words if word not in source_labels or word not in set(train['sign'])]
+    if missing and getattr(args, 'classes_file', None):
+        raise ValueError(f'Explicit vocabulary contains unavailable source labels: {missing}')
     print('Unavailable target labels: ' + (', '.join(missing) or 'none'), flush=True)
     assignment = split_participants(train, args.val_fraction, args.seed)
+    if getattr(args, 'split_from', None):
+        prior_split = json.loads(Path(args.split_from).read_text())['participants']
+        train_ids, val_ids = set(prior_split['train']), set(prior_split['val'])
+        if train_ids & val_ids:
+            raise ValueError('Reference split has overlapping participants')
+        assignment = {p: split for split, ids in prior_split.items() for p in ids}
+        if not set(train['participant_id']).issubset(assignment):
+            raise ValueError('Reference split does not cover all target participants')
     train['split'] = train['participant_id'].map(assignment)
     participants = {split: sorted(p for p, group in assignment.items() if group == split)
                     for split in ('train', 'val')}
     mapping, failures, provenance = {}, [], {}
-    counts = {split: {word: 0 for word in WORDS} for split in ('train', 'val')}
+    counts = {split: {word: 0 for word in words} for split in ('train', 'val')}
     available = {split: {word: int(((train['sign'] == word) & (train['split'] == split)).sum())
-                         for word in WORDS} for split in counts}
+                         for word in words} for split in counts}
+    if getattr(args, 'dry_run', False):
+        print(json.dumps({'classes': words, 'candidate_counts': available,
+                          'candidate_total': len(train), 'participants': participants}, indent=2))
+        return 0
     # Preserve verified existing samples during an interrupted expansion. This
     # keeps metadata consistent with files and avoids reconverting known outputs.
     prior_path = args.output_root / 'metadata.json'
@@ -248,7 +270,7 @@ def run(args):
         if row is None or row.split != info['split'] or row.participant_id != info['participant_id'] or row.sign != info['sign'] or str(row.path) != info['source']:
             raise ValueError('Existing dataset split/provenance differs; use a separate output root')
         expected = Path('data/processed') / row.split / row.sign / f'{row.sequence_id}.npy'
-        if relative != expected.as_posix() or label != WORDS.index(row.sign):
+        if relative != expected.as_posix() or label != words.index(row.sign):
             raise ValueError('Existing sample mapping is inconsistent')
         array = np.load(args.output_root / relative, allow_pickle=False)
         if array.shape != (64,180) or array.dtype != np.float32 or not np.isfinite(array).all():
@@ -258,7 +280,7 @@ def run(args):
         counts[row.split][row.sign] += 1
     existing_ids = {info['sequence_id'] for info in provenance.values()}
     fatal_error = None
-    for label, word in enumerate(WORDS):
+    for label, word in enumerate(words):
         for split in counts:
             rows = train[(train['sign'] == word) & (train['split'] == split)]
             rows = rows.sort_values('sequence_id').sample(frac=1, random_state=args.seed)
@@ -309,7 +331,7 @@ def run(args):
               'extraction_complete': bool(complete), 'vocabulary_complete': not missing, 'failures': failures}
     if fatal_error:
         report['error'] = str(fatal_error).splitlines()[0]
-    labels = {word: index for index, word in enumerate(WORDS)}
+    labels = {word: index for index, word in enumerate(words)}
     metadata = {'schema_version': 2, 'class_to_index': labels, 'samples': mapping,
                 'sample_info': provenance, 'participants': participants, 'stats': report}
     write_json(args.output_root / 'metadata.json', metadata)
@@ -324,6 +346,9 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog='Install requirements-gislr.txt first. --download requires Kaggle authentication and accepted asl-signs competition rules. Missing vocabulary is reported, never substituted. All target rows are processed without per-class caps. Exit 2 means unreadable/invalid samples. metadata.json schema v2 lists only this run; existing unrelated NPY files are retained.')
     parser.add_argument('--dataset-dir', type=Path, default=ROOT / 'data/raw_shards/gislr')
+    parser.add_argument('--classes-file', type=Path, help='Ordered JSON list of exact source labels; use separate output root for expansion')
+    parser.add_argument('--split-from', type=Path, help='Existing metadata.json whose participant split must be preserved')
+    parser.add_argument('--dry-run', action='store_true', help='Validate metadata/vocabulary/splits and print candidate counts without parsing parquet or saving tensors')
     parser.add_argument('--download', action='store_true', help='Download train.csv and selected missing parquet files only')
     parser.add_argument('--output-root', type=Path, default=ROOT)
     parser.add_argument('--val-fraction', type=float, default=0.2, help='Fraction of participants assigned to validation')

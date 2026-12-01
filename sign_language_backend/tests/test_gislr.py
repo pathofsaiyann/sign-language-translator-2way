@@ -109,6 +109,29 @@ class ExtractionTests(unittest.TestCase):
                 self.assertEqual(array.dtype, np.float32)
                 self.assertTrue(np.isfinite(array).all())
 
+    def test_explicit_27_vocabulary_preserved_split_and_dry_run(self):
+        words=json.loads((g.ROOT/'config/vocabulary_27class.json').read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);source=root/'raw'
+            self.fixture(source,words,5)
+            classes=root/'classes.json';classes.write_text(json.dumps(words))
+            split=root/'split.json';split.write_text(json.dumps({'participants':{'train':['0','1','2','3'],'val':['4']}}))
+            args=Namespace(dataset_dir=source,output_root=root,download=False,seed=42,
+                           val_fraction=.2,classes_file=classes,split_from=split,dry_run=True)
+            self.assertEqual(g.run(args),0)
+            self.assertFalse((root/'metadata.json').exists())
+            args.dry_run=False
+            self.assertEqual(g.run(args),0)
+            meta=json.loads((root/'metadata.json').read_text())
+            self.assertEqual(meta['class_to_index'],{w:i for i,w in enumerate(words)})
+            self.assertEqual(len(meta['samples']),135)
+            self.assertEqual(meta['participants']['val'],['4'])
+            for _ in range(2):self.assertEqual(g.run(args),0)
+            classes.write_text(json.dumps(words+['we']))
+            with self.assertRaisesRegex(ValueError,'unavailable source labels'):g.run(args)
+            classes.write_text('["hello","hello"]')
+            with self.assertRaisesRegex(ValueError,'unique exact labels'):g.run(args)
+
     def test_parquet_end_to_end_and_repeat(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

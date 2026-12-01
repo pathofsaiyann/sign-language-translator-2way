@@ -7,12 +7,14 @@
   }
   $('room-label').textContent = `Conversation ${room.slice(0, 8)} · Share this page's full URL to join.`;
   let ws = null, stopped = false, retry = 500, retryTimer, frameTimer, previewTimer;
-  let framePending = false, busy = false, glosses = [], previewed = '', planned = '', camera = null, cameraStarting = false;
-  let samRequest = null, steveRequest = null, pendingSteveText = '';
+  let framePending = false, busy = false, glosses = [], previewed = '', planned = '', draftFeedback = '', camera = null, cameraStarting = false;
+  let samRequest = null, steveRequest = null, pendingSteveText = '', rawDraft = '';
   const seen = new Set(), video = $('video'), canvas = $('camera-canvas'), ctx = canvas.getContext('2d');
   function controls() {
     const connected = ws && ws.readyState === WebSocket.OPEN;
-    $('send-sam').disabled = !connected || busy || !!samRequest || !$('sam-draft').value.trim();
+    const staleDraft = glosses.length && JSON.stringify(glosses) !== previewed;
+    const draft = $('sam-draft').value.trim();
+    $('send-sam').disabled = !connected || busy || !!samRequest || staleDraft || !draft || draft === rawDraft;
     $('send-steve').disabled = !connected || !!steveRequest || !$('steve-draft').value.trim();
     $('preview').disabled = !connected || busy || !glosses.length;
   }
@@ -31,6 +33,7 @@
     if (busy || !glosses.length) return;
     if (send({type: 'stage'})) { busy = true; controls(); }
   }
+  function cancelPreview() { clearTimeout(previewTimer); planned = ''; }
   function addMessage(data) {
     if (seen.has(data.message_id)) return;
     seen.add(data.message_id); if (seen.size > 500) seen.delete(seen.values().next().value);
@@ -70,19 +73,29 @@
         const data = JSON.parse(event.data);
         if (data.type === 'frame_result') {
           doneFrame(); showGlosses(data.glosses);
-          $('sign-status').textContent = data.status === 'sentence_pending' || data.status === 'processing' ? 'Translating…' : data.status === 'error' ? data.error : data.status === 'idle' ? 'Idle — ready to sign' : data.prediction ? `Sign: ${data.prediction}` : 'Detecting…';
           if (data.status === 'sentence_pending') busy = true;
           const signature = JSON.stringify(glosses);
-          if (glosses.length && signature !== previewed && signature !== planned && !busy) {
-            clearTimeout(previewTimer); planned = signature; previewTimer = setTimeout(() => { planned = ''; previewed = signature; stage(); }, 900);
+          $('sign-status').textContent = busy ? 'Translating…' : data.status === 'error' ? data.error :
+            glosses.length && signature === previewed ? draftFeedback :
+            glosses.length ? 'Waiting for a draft of the latest glosses…' :
+            data.status === 'idle' ? 'Idle — ready to sign' : 'Detecting…';
+          if (busy || !glosses.length || signature === previewed) {
+            cancelPreview();
+          } else if (signature !== planned) {
+            cancelPreview(); planned = signature;
+            previewTimer = setTimeout(() => { planned = ''; stage(); }, 900);
           }
         } else if (data.type === 'processing') {
-          busy = true; clearTimeout(previewTimer); $('sign-status').textContent = 'Translating your signs…';
+          busy = true; cancelPreview(); showGlosses(data.glosses); $('sign-status').textContent = 'Translating your signs…';
         } else if (data.type === 'draft') {
-          busy = false; $('sam-draft').value = data.sentence; showGlosses(data.glosses);
-          previewed = JSON.stringify(glosses); $('sign-status').textContent = data.auto_send ? 'Sending to chat…' : 'Draft ready — review, then send to chat';
+          busy = !!data.auto_send; $('sam-draft').value = data.sentence; showGlosses(data.glosses);
+          previewed = JSON.stringify(glosses);
+          rawDraft = data.raw_glosses ? data.sentence.trim() : '';
+          draftFeedback = data.raw_glosses ? 'Translation unavailable. Retry Translate glosses or edit the draft.' :
+            data.auto_send ? 'Sending to chat…' : 'Draft ready — review, then send to chat';
+          $('sign-status').textContent = draftFeedback;
         } else if (data.type === 'sent') {
-          $('sam-draft').value = ''; showGlosses([]); previewed = ''; planned = ''; busy = false; $('sign-status').textContent = 'Sent to chat';
+          $('sam-draft').value = ''; rawDraft = ''; showGlosses([]); previewed = ''; cancelPreview(); busy = false; $('sign-status').textContent = 'Sent to chat';
         } else if (data.type === 'message') addMessage(data);
         else if (data.type === 'error' || data.status === 'error') {
           doneFrame(); busy = false; samRequest = null; steveRequest = null;

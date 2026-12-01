@@ -728,3 +728,76 @@ Top 30 feasibility: 4/30 classes reach 30 distinct indexed ASL videos via exact 
 - Handoff describes wire schemas, frame backpressure, submit latch, staged two-way
   protocol, browser auth limitations, single-process rooms and remaining security
   work. A clean dependency audit/public-production certification is not claimed.
+
+## 2026-11-16 — Local backend and frontend launched
+- Started the real FastAPI server with .venv-webcam/bin/python on localhost:8000;
+  checkpoint loading and native MediaPipe Holistic startup completed successfully.
+- Opened the unified frontend in the browser; UI reports Connected on /ws/two-way.
+  Server process left running for user interaction. Camera/microphone remain opt-in.
+- No source/model/data changes or live provider API requests were made.
+
+## 2026-11-20 — Academic repository handoff review
+- Re-ran 41 runtime/training/client Python tests, 6 extraction tests and 3 frontend
+  Node tests: all 50 passed. No source-code or model changes were required.
+- Checked tracked paths: private .env, virtualenv and Python cache paths were not
+  tracked. Scanned 48 historical Git text blobs for configured/provider credential
+  literals: none found. No commits, history rewriting or remote pushes performed.
+- README now attributes the Kaggle ASL landmark dataset explicitly and distinguishes
+  isolated recognition from Indian Sign Language. Added GPU handoff instructions:
+  processed tensors must be transferred separately because they are gitignored;
+  CUDA must be available before --device cuda training. GPU run remains unverified.
+- Existing protobuf/MediaPipe advisory conflict and live provider/signing limitations
+  remain. Documentation presents recorded metrics rather than claiming new GPU
+  results or production readiness. Existing development history was preserved.
+
+## 2026-11-20 — Detailed project study guide
+- Created deliverables/AIML_SIGN_Project_Guide_Hinglish.docx at workspace root:
+  18-page Hinglish overview covering scope/ASL attribution, per-class dataset
+  counts, participant split, extraction, normalization/augmentation, BiLSTM,
+  training/results, live inference, gestures, LLM fallback, voice/UI/protocol,
+  file responsibilities, GPU handoff, limitations and 12 viva answers.
+- Checked counts against metadata and metrics/config against saved training history;
+  separates recorded CPU results from planned GPU training and live limitations.
+- Used bundled document runtime; rendered the final DOCX and visually inspected
+  all 18 pages. QA PDF/PNGs are temporary and not part of the user deliverable.
+  No application/model/data changes or training were performed.
+
+## 2026-11-23 — Approved 27-class vocabulary expansion prepared
+- User proposed 30 labels; checked cached official source mapping/train.csv.
+  we, come and stop are absent. User explicitly approved the 27 available classes.
+- Added config/vocabulary_27class.json: deployed 19-class model label order retained,
+  then child, give, have, sick, hungry, thirsty, now, why at indices 19–26.
+- Source candidates total 10,216: 8,315 train / 1,901 val using existing 17/4 signer
+  partition. 2,889 newly required parquet files are not cached; no real expanded
+  extraction, provider download, GPU run or 27-class accuracy is claimed.
+- Extractor supports --classes-file, --split-from and --dry-run. Explicit missing/
+  duplicate labels fail; reference split must cover target participants without
+  overlap. Metadata-only preflight passed without changing existing data.
+- Trainer accepts --num-classes 19 or 27, validates coverage and exports count-named
+  weights/labels/config. Default remains 19; expansion uses experiments/gislr_27class
+  to isolate data, metadata, model and history. Model stays 180→BiLSTM128x2→256;
+  output head becomes 27. Training is fresh, not resumed from 19-class weights.
+- Server validates 19/27 label mappings and instantiates matching classifier.
+  Optional paired SIGN_MODEL_WEIGHTS/SIGN_MODEL_LABELS select expanded artifacts;
+  relative paths resolve against backend root. /health reports actual class count.
+  Default active checkpoint remains the original 19-class model until explicitly
+  selecting a verified new checkpoint and restarting.
+- Passed 42 runtime/training/client + 7 extraction + 3 browser tests (52 total),
+  including synthetic 27-class extraction/reruns, one-epoch temporary export and
+  reload, paired env paths and health=27. Synthetic scores are not real results.
+  Protected original weights/labels/config/metadata/history hashes are unchanged.
+- Coverage report: data/reports/vocabulary_expansion_coverage.json. Commands and
+  status: docs/VOCABULARY_EXPANSION.md; README and .env.example updated. Existing
+  study-guide DOCX remains a dated explanation of the 19-class baseline.
+
+## 2026-12-01 — Live LLM translation restored
+- The user kept the 19-sign scope. The expanded training experiment is on hold.
+- A live probe reproduced Groq HTTP 400/404 for the two old Llama models and
+  Gemini HTTP 404 for 1.5 Flash. The server returned the original glosses.
+- Switched Groq to GPT-OSS 20B then 120B. Gemini 3.1 Flash-Lite returned HTTP 503
+  during testing, so the fallback uses 3.5 Flash-Lite. Both Groq models and
+  Gemini 3.5 Flash-Lite independently translated the same synthetic glosses.
+- Added model-specific request logs. All 29 WebSocket server tests and three
+  frontend tests passed. Started the local server and verified the 19-class
+  health response, frontend HTTP response and both WebSocket chat directions.
+  Camera signing and microphone transcription still require a browser test.

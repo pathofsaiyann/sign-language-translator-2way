@@ -10,6 +10,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
@@ -49,13 +50,20 @@ DETECTING = {'status': 'detecting', 'prediction': None}
 IDLE = {'status': 'idle', 'state': 'IDLE', 'prediction': None}
 LLM_TIMEOUT_SECONDS = 4.0
 GEMINI_TIMEOUT_SECONDS = 12.0
-GROQ_MODELS = ['llama3-8b-8192', 'llama-3.1-8b-instant']
-GEMINI_MODEL = 'gemini-1.5-flash'
+GROQ_MODELS = ['openai/gpt-oss-20b', 'openai/gpt-oss-120b']
+GEMINI_MODEL = 'gemini-3.5-flash-lite'
 
-GLOSS_PROMPT = 'You are a Sign Language Gloss-to-English translator. Convert input glosses (e.g. ["hello", "water", "please"]) into a fluent English sentence (e.g. "Hello, please give me water."). Output ONLY the sentence without markdown or quotes.'
+GLOSS_PROMPT = (
+    'Translate the ordered ASL glosses into natural English. Use the grammar and '
+    'function words needed to express the meaning. Preserve pronouns and question '
+    'intent. For multiple glosses, never just repeat the list or add punctuation '
+    'to it. Example: ["hello", "water", "please"] → "Hello, please give me water." '
+    'A standalone greeting or response such as "Hello." or "Yes." is valid. '
+    'Return only the English translation, without markdown or enclosing quotes.'
+)
 
 
-def sentence_text(text, provider):
+def sentence_text(text, provider, glosses):
     if not isinstance(text, str) or not text.strip():
         raise ValueError(f'{provider} returned no sentence text (empty or blocked output)')
     text = text.strip()
@@ -63,6 +71,9 @@ def sentence_text(text, provider):
         text = text[1:-1].strip()
     if not text or len(text) > 2000:
         raise ValueError(f'{provider} returned an empty or oversized sentence')
+    if (len(glosses) > 1 and re.findall(r'\w+', text.casefold()) ==
+            re.findall(r'\w+', ' '.join(glosses).casefold())):
+        raise ValueError(f'{provider} echoed the input glosses')
     return text
 
 
@@ -115,8 +126,9 @@ async def build_sentence(gloss_sequence: list[str]) -> str:
                 model=model,
                 messages=[{'role': 'system', 'content': GLOSS_PROMPT},
                           {'role': 'user', 'content': json.dumps(glosses)}],
-                temperature=0, max_tokens=1024)
-            return sentence_text(completion.choices[0].message.content, 'Groq')
+                temperature=0, max_completion_tokens=1024,
+                reasoning_effort='low', include_reasoning=False)
+            return sentence_text(completion.choices[0].message.content, 'Groq', glosses)
 
     def request_gemini():
         from google import genai
@@ -128,12 +140,14 @@ async def build_sentence(gloss_sequence: list[str]) -> str:
                 model=GEMINI_MODEL, contents=json.dumps(glosses),
                 config=types.GenerateContentConfig(
                     system_instruction=GLOSS_PROMPT, temperature=0,
-                    max_output_tokens=1024))
-            return sentence_text(completion.text, 'Gemini')
+                    max_output_tokens=1024,
+                    thinking_config=types.ThinkingConfig(thinking_level='minimal')))
+            return sentence_text(completion.text, 'Gemini', glosses)
 
     if groq_key:
         for model in GROQ_MODELS:
             try:
+                print(f'[LLM REQUEST] Groq model={model}', flush=True)
                 sentence = await asyncio.wait_for(request_groq(model), timeout=LLM_TIMEOUT_SECONDS)
                 print(f'[LLM SUCCESS] Model: {model}' + (f' | Output: {sentence}' if os.getenv('LLM_DEBUG', '0') == '1' else ''), flush=True)
                 return sentence
@@ -145,6 +159,7 @@ async def build_sentence(gloss_sequence: list[str]) -> str:
     try:
         if not gemini_key:
             raise ValueError('GEMINI_API_KEY is not configured')
+        print(f'[LLM REQUEST] Gemini model={GEMINI_MODEL}', flush=True)
         sentence = await asyncio.wait_for(asyncio.to_thread(request_gemini), timeout=GEMINI_TIMEOUT_SECONDS)
         print(f'[LLM SUCCESS] Model: {GEMINI_MODEL}' + (f' | Output: {sentence}' if os.getenv('LLM_DEBUG', '0') == '1' else ''), flush=True)
         return sentence
@@ -174,7 +189,13 @@ class Settings:
 
     @classmethod
     def from_env(cls):
-        return cls(origins=tuple(origin.strip() for origin in os.getenv('SIGN_ALLOWED_ORIGINS', ','.join(cls.origins)).split(',') if origin.strip()),
+        weight_env, label_env = os.getenv('SIGN_MODEL_WEIGHTS'), os.getenv('SIGN_MODEL_LABELS')
+        if bool(weight_env) != bool(label_env):
+            raise ValueError('Set both SIGN_MODEL_WEIGHTS and SIGN_MODEL_LABELS together')
+        def asset(value, default):
+            path = Path(value).expanduser() if value else default
+            return path if path.is_absolute() else ROOT / path
+        return cls(weights=asset(weight_env, cls.weights), labels=asset(label_env, cls.labels), origins=tuple(origin.strip() for origin in os.getenv('SIGN_ALLOWED_ORIGINS', ','.join(cls.origins)).split(',') if origin.strip()),
                    http_origins=tuple(origin.strip() for origin in os.getenv('SIGN_HTTP_ORIGINS', '*').split(',') if origin.strip()),
                    token=os.getenv('SIGN_WS_TOKEN', ''))
 
@@ -247,10 +268,10 @@ def holistic_factory():
 class Runtime:
     def __init__(self, settings):
         mapping = json.loads(settings.labels.read_text())
-        if (not isinstance(mapping, dict) or len(mapping) != 19 or
+        if (not isinstance(mapping, dict) or len(mapping) not in (19, 27) or
                 any(not isinstance(k, str) or not k or type(v) is not int for k, v in mapping.items()) or
-                set(mapping.values()) != set(range(19))):
-            raise ValueError('Expected 19 unique sign labels mapped to indices 0..18')
+                set(mapping.values()) != set(range(len(mapping)))):
+            raise ValueError('Expected 19 or 27 unique sign labels mapped to contiguous indices')
         self.labels = [name for name, index in sorted(mapping.items(), key=lambda item: item[1])]
         config_path = settings.weights.with_suffix('.config.json')
         if not config_path.is_file():
@@ -261,7 +282,7 @@ class Runtime:
         self.normalize = config.get('preprocessing') == NORMALIZATION
         if self.normalize and config.get('class_to_index') != mapping:
             raise ValueError('Checkpoint config and label mapping disagree')
-        self.model = GISLRBiLSTM()
+        self.model = GISLRBiLSTM(num_classes=len(mapping))
         self.model.load_state_dict(torch.load(settings.weights, map_location='cpu', weights_only=True), strict=True)
         self.model.eval()
         self.lock = threading.Lock()
@@ -412,7 +433,7 @@ def create_app(settings=None, runtime_factory=Runtime, detector_factory=holistic
 
     @app.get('/health')
     async def health():
-        return {'status': 'ready', 'classes': 19, 'sequence_shape': [64, 180]}
+        return {'status': 'ready', 'classes': len(app.state.runtime.labels), 'sequence_shape': [64, 180]}
 
     @app.get('/webcam', include_in_schema=False)
     async def webcam_page():
@@ -481,9 +502,12 @@ def create_app(settings=None, runtime_factory=Runtime, detector_factory=holistic
                 try:
                     sentence = (cached_draft['text'] if cached_draft.get('glosses') == glosses
                                 else await build_sentence(glosses))
-                    cached_draft.update(text=sentence, glosses=list(glosses))
+                    raw_glosses = sentence == ' '.join(glosses)
+                    if not raw_glosses:
+                        cached_draft.update(text=sentence, glosses=list(glosses))
+                    auto_send = auto_send and not raw_glosses
                     await emit({'type': 'draft', 'status': 'draft_ready', 'sentence': sentence,
-                                'glosses': glosses, 'auto_send': auto_send})
+                                'glosses': glosses, 'auto_send': auto_send, 'raw_glosses': raw_glosses})
                     if auto_send:
                         await dispatch('sam', sentence)
                         await loop.run_in_executor(worker, session.complete_sentence)
@@ -555,7 +579,7 @@ def create_app(settings=None, runtime_factory=Runtime, detector_factory=holistic
                         await emit({'type': 'error', 'error': 'Unknown message type'})
                         continue
                     if stage_task and not stage_task.done():
-                        await emit({'type': 'frame_result', 'status': 'processing', 'glosses': cached_draft.get('glosses', [])})
+                        await emit({'type': 'frame_result', 'status': 'processing'})
                         continue
                 try:
                     response = await loop.run_in_executor(worker, session.process, payload)
